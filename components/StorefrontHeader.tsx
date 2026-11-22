@@ -7,8 +7,8 @@ import { SiteSettings, User } from '@/lib/types';
 
 interface StorefrontHeaderProps {
   settings: SiteSettings;
-  view: 'home' | 'shop' | 'product' | 'checkout' | 'confirmation' | 'account' | 'about';
-  onNavigate: (view: 'home' | 'shop' | 'product' | 'checkout' | 'confirmation' | 'account' | 'about') => void;
+  view: 'home' | 'shop' | 'product' | 'checkout' | 'confirmation' | 'account' | 'about' | 'privacy' | 'delivery';
+  onNavigate: (view: 'home' | 'shop' | 'product' | 'checkout' | 'confirmation' | 'account' | 'about' | 'privacy' | 'delivery') => void;
   search: string;
   setSearch: (s: string) => void;
   cartItemCount: number;

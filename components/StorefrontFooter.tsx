@@ -8,7 +8,7 @@ interface StorefrontFooterProps {
   settings: SiteSettings;
   categories: Category[];
   onSelectCategory: (id: number) => void;
-  onNavigate: (view: 'home' | 'shop' | 'product' | 'checkout' | 'confirmation' | 'account' | 'about') => void;
+  onNavigate: (view: 'home' | 'shop' | 'product' | 'checkout' | 'confirmation' | 'account' | 'about' | 'privacy' | 'delivery') => void;
   onNewsletterSubmit: (e: React.FormEvent, email: string, resetFn: () => void) => void;
   newsletterLoading: boolean;
 }
@@ -132,8 +132,50 @@ export function StorefrontFooter({
                   {settings.company_name ? `About ${settings.company_name}` : 'About Us'}
                 </button>
               </li>
-              <li><span className="text-white/40">Delivery &amp; Returns</span></li>
-              <li><span className="text-white/40">Privacy Policy</span></li>
+              <li>
+                {settings.delivery_returns_url && settings.delivery_returns_url.startsWith('http') ? (
+                  <a
+                    href={settings.delivery_returns_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hover:text-[#e0ee56] transition-colors cursor-pointer"
+                  >
+                    Delivery &amp; Returns
+                  </a>
+                ) : (
+                  <button
+                    onClick={() => {
+                      onNavigate('delivery');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="hover:text-[#e0ee56] transition-colors cursor-pointer text-left"
+                  >
+                    Delivery &amp; Returns
+                  </button>
+                )}
+              </li>
+              <li>
+                {settings.privacy_policy_url && settings.privacy_policy_url.startsWith('http') ? (
+                  <a
+                    href={settings.privacy_policy_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hover:text-[#e0ee56] transition-colors cursor-pointer"
+                  >
+                    Privacy Policy
+                  </a>
+                ) : (
+                  <button
+                    onClick={() => {
+                      onNavigate('privacy');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="hover:text-[#e0ee56] transition-colors cursor-pointer text-left"
+                  >
+                    Privacy Policy
+                  </button>
+                )}
+              </li>
             </ul>
           </div>
 

@@ -114,6 +114,8 @@ export interface SiteSettings {
   currency_symbol: string;
   currency_code: string;
   vat_percent: number;
+  privacy_policy_url: string;
+  delivery_returns_url: string;
   socials: {
     twitter: string;
     instagram: string;
@@ -123,11 +125,22 @@ export interface SiteSettings {
   };
 }
 
+export interface RecentDispatch {
+  order_id: number;
+  order_number: string;
+  city: string;
+  status: string;
+  amount: number;
+  item_summary: string;
+  order_date: string;
+}
+
 export interface StorefrontInitData {
   settings: SiteSettings;
   categories: Category[];
   products: Product[];
   stats: PlatformStats;
+  recent_dispatches?: RecentDispatch[];
 }
 
 export interface UserDashboardData {

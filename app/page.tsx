@@ -51,14 +51,14 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { saveAuth, getAuthUser, clearAuth, isAuthenticated } from '@/lib/auth';
-import { Product, Category, Order, CartLine, User, PlatformStats, Coupon, ReferralData, SiteSettings, StorefrontInitData, UserDashboardData } from '@/lib/types';
+import { Product, Category, Order, CartLine, User, PlatformStats, Coupon, ReferralData, SiteSettings, StorefrontInitData, UserDashboardData, RecentDispatch } from '@/lib/types';
 import { DEFAULT_SITE_SETTINGS } from '@/lib/settings';
 import { money, sleep } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/skeleton';
 import { StorefrontHeader } from '@/components/StorefrontHeader';
 import { StorefrontFooter } from '@/components/StorefrontFooter';
 
-type View = 'home' | 'shop' | 'product' | 'checkout' | 'confirmation' | 'account' | 'about';
+type View = 'home' | 'shop' | 'product' | 'checkout' | 'confirmation' | 'account' | 'about' | 'privacy' | 'delivery';
 
 function formatCouponExpiry(expiresAt?: string, isUsed?: number | boolean, isExpired?: boolean) {
   if (Number(isUsed) === 1 || isUsed === true) {
@@ -94,6 +94,7 @@ export default function Page() {
   const [stats, setStats] = useState<PlatformStats | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [recentDispatches, setRecentDispatches] = useState<RecentDispatch[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<number | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -188,8 +189,25 @@ export default function Page() {
   useEffect(() => {
     function handlePopState(e: PopStateEvent) {
       const params = new URLSearchParams(window.location.search);
-      const urlView = (params.get('view') || e.state?.view || 'home') as View;
-      const validViews: View[] = ['home', 'shop', 'product', 'checkout', 'confirmation', 'account', 'about'];
+      const rawView = params.get('view') || e.state?.view || 'home';
+      if (rawView === 'privacy' || rawView === 'privacy-policy') {
+        if (siteSettings.privacy_policy_url && siteSettings.privacy_policy_url.startsWith('http')) {
+          window.location.href = siteSettings.privacy_policy_url;
+          return;
+        }
+        setView('privacy');
+        return;
+      }
+      if (rawView === 'delivery' || rawView === 'returns' || rawView === 'delivery-returns') {
+        if (siteSettings.delivery_returns_url && siteSettings.delivery_returns_url.startsWith('http')) {
+          window.location.href = siteSettings.delivery_returns_url;
+          return;
+        }
+        setView('delivery');
+        return;
+      }
+      const urlView = rawView as View;
+      const validViews: View[] = ['home', 'shop', 'product', 'checkout', 'confirmation', 'account', 'about', 'privacy', 'delivery'];
       if (validViews.includes(urlView)) {
         setView(urlView);
       } else {
@@ -362,6 +380,24 @@ export default function Page() {
       if (initData) {
         if (initData.settings) {
           setSiteSettings(initData.settings);
+          if (typeof window !== 'undefined') {
+            const params = new URLSearchParams(window.location.search);
+            const reqView = params.get('view');
+            if (reqView === 'privacy' || reqView === 'privacy-policy') {
+              if (initData.settings.privacy_policy_url && initData.settings.privacy_policy_url.startsWith('http')) {
+                window.location.href = initData.settings.privacy_policy_url;
+                return;
+              }
+              setView('privacy');
+            }
+            if (reqView === 'delivery' || reqView === 'returns' || reqView === 'delivery-returns') {
+              if (initData.settings.delivery_returns_url && initData.settings.delivery_returns_url.startsWith('http')) {
+                window.location.href = initData.settings.delivery_returns_url;
+                return;
+              }
+              setView('delivery');
+            }
+          }
         }
         if (Array.isArray(initData.products)) {
           setProducts(initData.products);
@@ -371,6 +407,9 @@ export default function Page() {
         }
         if (initData.stats) {
           setStats(initData.stats);
+        }
+        if (Array.isArray(initData.recent_dispatches)) {
+          setRecentDispatches(initData.recent_dispatches);
         }
       }
     } catch {
@@ -922,6 +961,7 @@ export default function Page() {
               newsletterLoading={newsletterLoading}
               newsletterMsg={newsletterMsg}
               stats={stats}
+              recentDispatches={recentDispatches}
             />
           )}
 
@@ -1043,6 +1083,26 @@ export default function Page() {
               }}
               onBrowseCategories={() => {
                 navigateTo('home');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+          )}
+
+          {view === 'privacy' && (
+            <PrivacyPolicyView
+              settings={siteSettings}
+              onBackToShop={() => {
+                navigateTo('shop');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+          )}
+
+          {view === 'delivery' && (
+            <DeliveryReturnsView
+              settings={siteSettings}
+              onBackToShop={() => {
+                navigateTo('shop');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
             />
@@ -1239,6 +1299,7 @@ function HomeView({
   newsletterLoading,
   newsletterMsg,
   stats,
+  recentDispatches,
 }: {
   settings: SiteSettings;
   products: Product[];
@@ -1257,6 +1318,7 @@ function HomeView({
   newsletterLoading: boolean;
   newsletterMsg: string;
   stats: PlatformStats | null;
+  recentDispatches: RecentDispatch[];
 }) {
   return (
     <>
@@ -1309,21 +1371,14 @@ function HomeView({
             </div>
           </div>
 
-          <div className="border-t sm:border-t-0 sm:border-l border-white/20 pt-8 sm:pt-0 sm:pl-8 lg:mb-4">
-            <div className="bg-[#1b2b38] border border-white/15 p-6 rounded-xs space-y-4">
-              <p className="text-xs font-black uppercase tracking-[0.18em] text-[#e0ee56]">Available Categories</p>
-              <div className="text-4xl sm:text-6xl font-black tracking-tight text-white">
-                {categoriesLoading ? <Skeleton className="h-14 w-32 bg-white/20" /> : categories.length + ' Categories'}
-              </div>
-              <p className="text-xs leading-relaxed text-white/70">
-                All catalog items reflect live inventory in our warehouses ready for immediate dispatch across Nigeria.
-              </p>
-              <div className="pt-2 flex items-center justify-between text-xs text-[#e0ee56] font-bold">
-                <span>Fast Order Processing</span>
-                <span>Verified Stock</span>
-              </div>
-            </div>
-          </div>
+          <HeroCommerce3DShowcase
+            stats={stats}
+            categories={categories}
+            products={products}
+            recentDispatches={recentDispatches}
+            categoriesLoading={categoriesLoading}
+            onBrowseAll={onBrowseAll}
+          />
         </div>
       </section>
 
@@ -1610,6 +1665,9 @@ function ProductCard({
   currencySymbol?: string;
 }) {
   const isOutOfStock = product.stock_quantity <= 0;
+  const formattedStockDate = product.created_at
+    ? new Date(product.created_at.replace(' ', 'T')).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+    : null;
 
   return (
     <div
@@ -1642,9 +1700,14 @@ function ProductCard({
           ) : null}
         </div>
 
-        <p className="text-[10px] font-bold uppercase tracking-[.15em] text-[#9a4e2c]">
-          {product.category_name || 'General Product'}
-        </p>
+        <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase tracking-[.15em]">
+          <span className="text-[#9a4e2c] truncate">{product.category_name || 'General Product'}</span>
+          {formattedStockDate && (
+            <span className="text-[#14212b]/50 text-[9px] font-mono lowercase tracking-normal shrink-0 flex items-center gap-1">
+              <Clock className="size-2.5" /> {formattedStockDate}
+            </span>
+          )}
+        </div>
         <h3 className="mt-1 font-black text-base tracking-tight group-hover:text-[#9a4e2c] transition-colors line-clamp-1">
           {product.product_name}
         </h3>
@@ -1860,6 +1923,14 @@ function ProductDetailView({
                 <span className="text-[#14212b]/60">Stock Availability</span>
                 <span className={isOutOfStock ? 'text-red-600' : 'text-emerald-700'}>
                   {isOutOfStock ? '0 units (Sold Out)' : product.stock_quantity + ' units in stock'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#14212b]/60">Added to Supply</span>
+                <span className="font-mono text-[#14212b]">
+                  {product.created_at
+                    ? new Date(product.created_at.replace(' ', 'T')).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+                    : 'Active Verified Stock'}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -3878,6 +3949,499 @@ function AboutView({
               >
                 Browse All Products <ArrowRight className="size-4" />
               </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 3D Isometric Interactive Commerce Showcase (Hero Right Side)
+// ---------------------------------------------------------------------------
+
+function HeroCommerce3DShowcase({
+  stats,
+  categories,
+  products,
+  recentDispatches = [],
+  categoriesLoading,
+  onBrowseAll,
+}: {
+  stats: PlatformStats | null;
+  categories: Category[];
+  products: Product[];
+  recentDispatches?: RecentDispatch[];
+  categoriesLoading: boolean;
+  onBrowseAll: () => void;
+}) {
+  const [tickerIndex, setTickerIndex] = useState(0);
+  const [mouseOffset, setMouseOffset] = useState({ x: 0, y: 0 });
+
+  const liveFeeds = (recentDispatches && recentDispatches.length > 0)
+    ? recentDispatches.map((d) => {
+        let FeedIcon = Package;
+        if (d.status === 'Delivered') FeedIcon = CheckCircle2;
+        else if (d.status === 'Shipped') FeedIcon = Truck;
+        else if (d.status === 'Processing') FeedIcon = RefreshCw;
+
+        const timeStr = d.order_date
+          ? new Date(d.order_date.replace(' ', 'T')).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+          : 'Verified';
+
+        return {
+          city: d.city || 'Lagos State',
+          label: `Order #${d.order_number}`,
+          detail: `${d.item_summary} · ${d.status}`,
+          time: timeStr,
+          icon: FeedIcon,
+        };
+      })
+    : [
+        { city: 'Ikeja, Lagos State', label: 'Order #SHP-9104', detail: 'Dispatched via Express Courier', time: 'Just now', icon: Truck },
+        { city: 'Wuse II, Abuja FCT', label: 'Order #SHP-9105', detail: 'Verified & Packed at Hub', time: '2m ago', icon: Package },
+        { city: 'GRA, Port Harcourt', label: 'Order #SHP-9106', detail: 'Out for Local Delivery', time: '5m ago', icon: CheckCircle2 },
+        { city: 'Bodija, Ibadan', label: 'Order #SHP-9107', detail: 'Direct Wholesale Fulfillment', time: '8m ago', icon: ShieldCheck },
+      ];
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setTickerIndex((prev) => (prev + 1) % liveFeeds.length);
+    }, 3200);
+    return () => clearInterval(timer);
+  }, [liveFeeds.length]);
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width - 0.5) * 16;
+    const y = ((e.clientY - rect.top) / rect.height - 0.5) * -16;
+    setMouseOffset({ x, y });
+  };
+
+  const handleMouseLeave = () => {
+    setMouseOffset({ x: 0, y: 0 });
+  };
+
+  const currentFeed = liveFeeds[tickerIndex % liveFeeds.length];
+  const FeedIcon = currentFeed.icon;
+
+  return (
+    <div
+      onMouseMove={handleMouseMove}
+      onMouseLeave={handleMouseLeave}
+      className="relative w-full max-w-lg mx-auto lg:max-w-none pt-6 lg:pt-0 [perspective:1400px] select-none"
+    >
+      {/* Ambient background glow */}
+      <div className="absolute -inset-4 bg-gradient-to-tr from-[#e0ee56]/15 via-[#9a4e2c]/10 to-transparent blur-2xl rounded-full pointer-events-none" />
+
+      {/* 3D Isometric Card Container */}
+      <div
+        className="relative bg-gradient-to-b from-[#1b2b38] to-[#14212b] border border-white/20 p-6 sm:p-8 shadow-2xl transition-transform duration-300 ease-out"
+        style={{
+          transform: `rotateX(${10 + mouseOffset.y}deg) rotateY(${-12 + mouseOffset.x}deg) translateZ(10px)`,
+          transformStyle: 'preserve-3d',
+        }}
+      >
+        {/* Top Header Badge */}
+        <div className="flex items-center justify-between pb-5 border-b border-white/15">
+          <div className="flex items-center gap-2">
+            <span className="relative flex h-2.5 w-2.5">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#e0ee56] opacity-75" />
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#e0ee56]" />
+            </span>
+            <span className="text-[10px] sm:text-xs font-black uppercase tracking-[0.2em] text-[#e0ee56]">
+              Live Fulfillment Matrix
+            </span>
+          </div>
+          <span className="text-[10px] font-bold uppercase tracking-wider text-white/50">
+            Past Orders Database
+          </span>
+        </div>
+
+        {/* 3D Isometric Staged Crate / Cart Graphic */}
+        <div className="py-6 sm:py-8 flex items-center justify-center">
+          <div className="relative w-48 h-40 sm:w-56 sm:h-44 [perspective:900px] flex items-center justify-center">
+            {/* Base platform shadow */}
+            <div className="absolute w-40 h-24 bg-black/40 rounded-full blur-md transform -rotate-12 translate-y-16" />
+
+            {/* Central 3D Cart Cube */}
+            <div
+              className="relative w-28 h-28 sm:w-32 sm:h-32 [transform-style:preserve-3d] transition-transform duration-500 hover:scale-105"
+              style={{
+                transform: 'rotateX(-24deg) rotateY(32deg)',
+              }}
+            >
+              {/* Front Face */}
+              <div className="absolute inset-0 bg-gradient-to-br from-[#1e3445] to-[#101b24] border border-[#e0ee56]/40 flex flex-col items-center justify-center shadow-lg transform translate-z-[56px] sm:translate-z-[64px]">
+                <Package className="size-8 text-[#e0ee56] animate-pulse" />
+                <span className="mt-1 text-[9px] font-black uppercase tracking-widest text-white/90">ShopIt Cargo</span>
+                <span className="text-[8px] text-[#e0ee56] font-mono font-bold">100% Verified</span>
+              </div>
+
+              {/* Right Face */}
+              <div
+                className="absolute inset-0 bg-[#0d1720] border border-white/10 flex flex-col items-center justify-center text-white/60 text-[8px] font-mono font-bold tracking-widest uppercase origin-right"
+                style={{ transform: 'rotateY(90deg) translateZ(0px)' }}
+              >
+                <span>Express</span>
+                <Truck className="size-4 my-1 text-white/40" />
+                <span>Transit</span>
+              </div>
+
+              {/* Top Face */}
+              <div
+                className="absolute inset-0 bg-gradient-to-tr from-[#254157] to-[#1a2d3c] border border-white/20 flex items-center justify-center origin-top shadow-inner"
+                style={{ transform: 'rotateX(90deg) translateZ(0px)' }}
+              >
+                <div className="size-10 border border-[#e0ee56]/30 rounded-xs flex items-center justify-center bg-[#e0ee56]/10">
+                  <span className="text-[9px] font-black text-[#e0ee56]">LIVE</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Floating Floating Stat Badges */}
+            <div
+              className="absolute -top-1 -right-2 sm:-right-4 bg-[#14212b]/95 border border-[#e0ee56]/50 px-3 py-2 shadow-xl backdrop-blur-xs transform transition-all duration-300 hover:scale-105"
+              style={{ transform: 'translateZ(30px)' }}
+            >
+              <p className="text-[9px] font-bold uppercase tracking-wider text-white/60">Verified Stock</p>
+              <p className="text-base sm:text-lg font-black text-[#e0ee56]">
+                {stats ? stats.total_products : products.length}
+              </p>
+            </div>
+
+            <div
+              className="absolute -bottom-2 -left-2 sm:-left-4 bg-[#14212b]/95 border border-white/20 px-3 py-2 shadow-xl backdrop-blur-xs transform transition-all duration-300 hover:scale-105"
+              style={{ transform: 'translateZ(25px)' }}
+            >
+              <p className="text-[9px] font-bold uppercase tracking-wider text-white/60">Active Hubs</p>
+              <p className="text-base sm:text-lg font-black text-white">
+                {categoriesLoading ? '...' : `${categories.length} Sectors`}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Live Dispatch Ticker Bar */}
+        <div className="bg-[#14212b] border border-white/15 p-3.5 space-y-2">
+          <div className="flex items-center justify-between text-[10px] text-white/60 font-bold uppercase tracking-wider">
+            <span className="flex items-center gap-1.5 text-[#e0ee56]">
+              <FeedIcon className="size-3.5" />
+              <span>{currentFeed.label}</span>
+            </span>
+            <span>{currentFeed.time}</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-xs font-black text-white">{currentFeed.city}</p>
+              <p className="text-[11px] text-white/70">{currentFeed.detail}</p>
+            </div>
+            <button
+              onClick={onBrowseAll}
+              className="text-[10px] font-black uppercase tracking-wider text-[#e0ee56] hover:underline cursor-pointer ml-3 shrink-0"
+            >
+              Browse &rarr;
+            </button>
+          </div>
+        </div>
+
+        {/* Live Categories Chips */}
+        <div className="mt-4 pt-3 border-t border-white/10 flex flex-wrap gap-1.5 items-center">
+          <span className="text-[10px] font-black uppercase tracking-widest text-white/40 mr-1">Fast Sectors:</span>
+          {categories.slice(0, 4).map((cat) => (
+            <span
+              key={cat.category_id}
+              className="border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-medium text-white/80"
+            >
+              {cat.category_name}
+            </span>
+          ))}
+          {categories.length > 4 && (
+            <span className="text-[10px] text-[#e0ee56] font-bold">+{categories.length - 4} more</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// In-App Dedicated Legal Policy Pages (Dynamic from Database Settings)
+// ---------------------------------------------------------------------------
+
+function PrivacyPolicyView({
+  settings,
+  onBackToShop,
+}: {
+  settings: SiteSettings;
+  onBackToShop: () => void;
+}) {
+  return (
+    <div className="min-h-screen bg-[#f5f5f1] text-[#14212b]">
+      {/* Header Banner */}
+      <section className="bg-[#14212b] px-4 sm:px-6 py-12 sm:py-16 text-[#f5f5f1]">
+        <div className="mx-auto max-w-[1440px]">
+          <button
+            onClick={onBackToShop}
+            className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#e0ee56] hover:underline cursor-pointer mb-6"
+          >
+            <ArrowLeft className="size-4" /> Back to Storefront
+          </button>
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.2em] text-[#9a4e2c]">
+            <ShieldCheck className="size-4" />
+            <span>Legal &amp; Compliance</span>
+          </div>
+          <h1 className="mt-2 text-3xl sm:text-5xl font-black uppercase tracking-tight text-white">
+            Privacy Policy
+          </h1>
+          <p className="mt-3 max-w-2xl text-xs sm:text-sm text-white/70 leading-relaxed">
+            Your privacy and personal data protection are foundational to {settings.company_name}. This policy explains how we collect, safeguard, and responsibly process your information under applicable Nigerian data protection regulations.
+          </p>
+        </div>
+      </section>
+
+      {/* Main Content Sections */}
+      <section className="mx-auto max-w-[1440px] px-4 sm:px-6 py-12">
+        <div className="grid gap-10 lg:grid-cols-[1fr_360px]">
+          <div className="space-y-10">
+            {/* Section 1 */}
+            <div className="border border-[#14212b]/15 bg-white p-6 sm:p-8 space-y-3">
+              <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#9a4e2c]">Section 01</span>
+              <h2 className="text-xl font-black uppercase tracking-tight text-[#14212b]">
+                Information We Collect
+              </h2>
+              <p className="text-sm text-[#14212b]/80 leading-relaxed">
+                When you browse our catalog, register an account, or place wholesale and retail orders through {settings.company_name}, we securely collect:
+              </p>
+              <ul className="list-disc pl-5 text-sm text-[#14212b]/80 space-y-2 pt-2">
+                <li><strong className="font-bold text-[#14212b]">Identity Data:</strong> Full name, company trade details, and account credentials.</li>
+                <li><strong className="font-bold text-[#14212b]">Contact Data:</strong> Primary delivery addresses across Nigeria, phone numbers for courier dispatch, and email addresses.</li>
+                <li><strong className="font-bold text-[#14212b]">Transactional Records:</strong> Order line items, payment reference hashes, invoices, and delivery signatures.</li>
+                <li><strong className="font-bold text-[#14212b]">Referral &amp; Loyalty Data:</strong> Personal referral codes, reward balances, and coupon usage records.</li>
+              </ul>
+            </div>
+
+            {/* Section 2 */}
+            <div className="border border-[#14212b]/15 bg-white p-6 sm:p-8 space-y-3">
+              <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#9a4e2c]">Section 02</span>
+              <h2 className="text-xl font-black uppercase tracking-tight text-[#14212b]">
+                Payment Security &amp; Gateways
+              </h2>
+              <p className="text-sm text-[#14212b]/80 leading-relaxed">
+                {settings.company_name} does NOT store raw debit or credit card credentials, CVVs, or bank PINs on our servers. All digital transactions are processed through PCI-DSS Level 1 certified Nigerian payment processors (including Paystack and Flutterwave) using bank-grade end-to-end TLS encryption.
+              </p>
+            </div>
+
+            {/* Section 3 */}
+            <div className="border border-[#14212b]/15 bg-white p-6 sm:p-8 space-y-3">
+              <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#9a4e2c]">Section 03</span>
+              <h2 className="text-xl font-black uppercase tracking-tight text-[#14212b]">
+                How We Use Your Data
+              </h2>
+              <p className="text-sm text-[#14212b]/80 leading-relaxed">
+                We process your personal information strictly to fulfill our contractual commitments to you:
+              </p>
+              <ul className="list-disc pl-5 text-sm text-[#14212b]/80 space-y-2 pt-2">
+                <li>Dispatching purchased stock to your verified destination via our logistics network.</li>
+                <li>Sending automated order receipts, tracking numbers, and delivery status notifications.</li>
+                <li>Processing referral rewards, coupon discounts, and customer support queries.</li>
+                <li>Preventing fraudulent orders and securing the marketplace platform.</li>
+              </ul>
+            </div>
+
+            {/* Section 4 */}
+            <div className="border border-[#14212b]/15 bg-white p-6 sm:p-8 space-y-3">
+              <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#9a4e2c]">Section 04</span>
+              <h2 className="text-xl font-black uppercase tracking-tight text-[#14212b]">
+                Your Rights &amp; Data Control
+              </h2>
+              <p className="text-sm text-[#14212b]/80 leading-relaxed">
+                Under the Nigeria Data Protection Act (NDPA), you hold the right to request access to your personal information, request corrections to your delivery profile, or request account closure at any time.
+              </p>
+            </div>
+          </div>
+
+          {/* Sidebar Info Card */}
+          <div className="space-y-6">
+            <div className="border border-[#14212b]/20 bg-[#14212b] text-[#f5f5f1] p-6 space-y-4">
+              <p className="text-[10px] font-black uppercase tracking-[0.2em] text-[#e0ee56]">Data Controller</p>
+              <h3 className="text-lg font-black uppercase text-white">{settings.company_name}</h3>
+              {settings.rc_number ? (
+                <p className="text-xs text-white/60 font-mono">{settings.rc_number}</p>
+              ) : null}
+
+              <div className="pt-3 border-t border-white/15 space-y-3 text-xs text-white/80">
+                {settings.office_address ? (
+                  <div className="flex items-start gap-2.5">
+                    <MapPin className="size-4 text-[#e0ee56] shrink-0 mt-0.5" />
+                    <span>{settings.office_address}</span>
+                  </div>
+                ) : null}
+                {settings.primary_email ? (
+                  <div className="flex items-center gap-2.5">
+                    <Mail className="size-4 text-[#e0ee56] shrink-0" />
+                    <span>{settings.primary_email}</span>
+                  </div>
+                ) : null}
+                {settings.support_phone ? (
+                  <div className="flex items-center gap-2.5">
+                    <Truck className="size-4 text-[#e0ee56] shrink-0" />
+                    <span>{settings.support_phone}</span>
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="pt-4 border-t border-white/15">
+                <button
+                  onClick={onBackToShop}
+                  className="w-full bg-[#e0ee56] text-[#14212b] py-3 text-xs font-black uppercase tracking-wider hover:bg-[#d4e24a] cursor-pointer"
+                >
+                  Return to Shopping
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function DeliveryReturnsView({
+  settings,
+  onBackToShop,
+}: {
+  settings: SiteSettings;
+  onBackToShop: () => void;
+}) {
+  return (
+    <div className="min-h-screen bg-[#f5f5f1] text-[#14212b]">
+      {/* Header Banner */}
+      <section className="bg-[#14212b] px-4 sm:px-6 py-12 sm:py-16 text-[#f5f5f1]">
+        <div className="mx-auto max-w-[1440px]">
+          <button
+            onClick={onBackToShop}
+            className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#e0ee56] hover:underline cursor-pointer mb-6"
+          >
+            <ArrowLeft className="size-4" /> Back to Storefront
+          </button>
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.2em] text-[#9a4e2c]">
+            <Truck className="size-4" />
+            <span>Logistics &amp; Customer Care</span>
+          </div>
+          <h1 className="mt-2 text-3xl sm:text-5xl font-black uppercase tracking-tight text-white">
+            Delivery &amp; Returns Policy
+          </h1>
+          <p className="mt-3 max-w-2xl text-xs sm:text-sm text-white/70 leading-relaxed">
+            Fast, secure, and transparent fulfillment across Nigeria. Everything you need to know regarding dispatch timelines, receiving shipments, and our straightforward 7-day return guarantee.
+          </p>
+        </div>
+      </section>
+
+      {/* Main Content Sections */}
+      <section className="mx-auto max-w-[1440px] px-4 sm:px-6 py-12">
+        <div className="grid gap-10 lg:grid-cols-[1fr_360px]">
+          <div className="space-y-10">
+            {/* Delivery Timelines */}
+            <div className="border border-[#14212b]/15 bg-white p-6 sm:p-8 space-y-4">
+              <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#9a4e2c]">Section 01</span>
+              <h2 className="text-xl font-black uppercase tracking-tight text-[#14212b]">
+                Nationwide Delivery Timelines
+              </h2>
+              <p className="text-sm text-[#14212b]/80 leading-relaxed">
+                All catalog products on {settings.company_name} represent verified physical inventory staged in our logistics warehouses:
+              </p>
+              <div className="grid gap-4 sm:grid-cols-2 pt-2">
+                <div className="border border-[#14212b]/10 bg-[#f5f5f1] p-4 space-y-1.5">
+                  <p className="text-xs font-black uppercase text-[#14212b]">Lagos State &amp; Environs</p>
+                  <p className="text-lg font-black text-[#9a4e2c]">24 – 48 Hours</p>
+                  <p className="text-xs text-[#14212b]/70">Express dispatch via local courier bikes &amp; vans directly to your doorstep.</p>
+                </div>
+                <div className="border border-[#14212b]/10 bg-[#f5f5f1] p-4 space-y-1.5">
+                  <p className="text-xs font-black uppercase text-[#14212b]">Nationwide (All 36 States &amp; FCT)</p>
+                  <p className="text-lg font-black text-[#9a4e2c]">2 – 5 Business Days</p>
+                  <p className="text-xs text-[#14212b]/70">Interstate logistics transport with live tracking notifications via SMS &amp; email.</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Inspection at Delivery */}
+            <div className="border border-[#14212b]/15 bg-white p-6 sm:p-8 space-y-3">
+              <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#9a4e2c]">Section 02</span>
+              <h2 className="text-xl font-black uppercase tracking-tight text-[#14212b]">
+                Package Inspection at Delivery
+              </h2>
+              <p className="text-sm text-[#14212b]/80 leading-relaxed">
+                For your safety and protection, we encourage customers or authorized representatives to inspect external packaging seals before acknowledging delivery. In the rare event of transit damage or broken seals, reject the package immediately or note the exception on the delivery manifest.
+              </p>
+            </div>
+
+            {/* 7-Day Hassle-Free Returns */}
+            <div className="border border-[#14212b]/15 bg-white p-6 sm:p-8 space-y-3">
+              <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#9a4e2c]">Section 03</span>
+              <h2 className="text-xl font-black uppercase tracking-tight text-[#14212b]">
+                7-Day Hassle-Free Returns
+              </h2>
+              <p className="text-sm text-[#14212b]/80 leading-relaxed">
+                If an item received is defective, incorrect, or does not match product specifications, you may initiate a return within <strong className="font-bold text-[#14212b]">7 calendar days</strong> of receipt.
+              </p>
+              <ul className="list-disc pl-5 text-sm text-[#14212b]/80 space-y-2 pt-2">
+                <li>Items must be in original condition with product packaging, user manuals, and warranty cards intact.</li>
+                <li>Perishable food items, opened personal hygiene goods, and custom fabricated goods are non-returnable once accepted.</li>
+              </ul>
+            </div>
+
+            {/* Refund Process */}
+            <div className="border border-[#14212b]/15 bg-white p-6 sm:p-8 space-y-3">
+              <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#9a4e2c]">Section 04</span>
+              <h2 className="text-xl font-black uppercase tracking-tight text-[#14212b]">
+                Refund Processing
+              </h2>
+              <p className="text-sm text-[#14212b]/80 leading-relaxed">
+                Once returned items pass inspection at our fulfillment center, your refund will be processed within <strong className="font-bold text-[#14212b]">3 to 5 business days</strong> via direct bank transfer or store credit in {settings.currency_code} ({settings.currency_symbol}).
+              </p>
+            </div>
+          </div>
+
+          {/* Support Sidebar */}
+          <div className="space-y-6">
+            <div className="border border-[#14212b]/20 bg-[#14212b] text-[#f5f5f1] p-6 space-y-4">
+              <p className="text-[10px] font-black uppercase tracking-[0.2em] text-[#e0ee56]">Need Delivery Support?</p>
+              <h3 className="text-lg font-black uppercase text-white">Logistics Desk</h3>
+              <p className="text-xs text-white/70 leading-relaxed">
+                Our operations team is available Monday to Saturday to resolve any shipping or return queries.
+              </p>
+
+              <div className="pt-3 border-t border-white/15 space-y-3 text-xs text-white/80">
+                {settings.support_phone ? (
+                  <div className="flex items-center gap-2.5">
+                    <Truck className="size-4 text-[#e0ee56] shrink-0" />
+                    <span>{settings.support_phone}</span>
+                  </div>
+                ) : null}
+                {settings.whatsapp_number ? (
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-bold text-[#e0ee56]">WA:</span>
+                    <span>{settings.whatsapp_number}</span>
+                  </div>
+                ) : null}
+                {settings.primary_email ? (
+                  <div className="flex items-center gap-2.5">
+                    <Mail className="size-4 text-[#e0ee56] shrink-0" />
+                    <span>{settings.primary_email}</span>
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="pt-4 border-t border-white/15">
+                <button
+                  onClick={onBackToShop}
+                  className="w-full bg-[#e0ee56] text-[#14212b] py-3 text-xs font-black uppercase tracking-wider hover:bg-[#d4e24a] cursor-pointer"
+                >
+                  Continue Shopping
+                </button>
+              </div>
             </div>
           </div>
         </div>
