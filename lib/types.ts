@@ -135,10 +135,20 @@ export interface RecentDispatch {
   order_date: string;
 }
 
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  total_pages: number;
+  has_next: boolean;
+  has_prev: boolean;
+}
+
 export interface StorefrontInitData {
   settings: SiteSettings;
   categories: Category[];
   products: Product[];
+  products_pagination?: PaginationMeta;
   stats: PlatformStats;
   recent_dispatches?: RecentDispatch[];
 }
@@ -146,6 +156,7 @@ export interface StorefrontInitData {
 export interface UserDashboardData {
   profile: User;
   orders: Order[];
+  orders_pagination?: PaginationMeta;
   referrals: ReferralData;
   cart: CartLine[];
 }

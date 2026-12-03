@@ -51,10 +51,11 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { saveAuth, getAuthUser, clearAuth, isAuthenticated } from '@/lib/auth';
-import { Product, Category, Order, CartLine, User, PlatformStats, Coupon, ReferralData, SiteSettings, StorefrontInitData, UserDashboardData, RecentDispatch } from '@/lib/types';
+import { Product, Category, Order, CartLine, User, PlatformStats, Coupon, ReferralData, SiteSettings, StorefrontInitData, UserDashboardData, RecentDispatch, PaginationMeta } from '@/lib/types';
 import { DEFAULT_SITE_SETTINGS } from '@/lib/settings';
 import { money, sleep } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/skeleton';
+import { PaginationControls } from '@/components/ui/pagination';
 import { StorefrontHeader } from '@/components/StorefrontHeader';
 import { StorefrontFooter } from '@/components/StorefrontFooter';
 
@@ -93,6 +94,18 @@ export default function Page() {
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
   const [stats, setStats] = useState<PlatformStats | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
+  const [shopProducts, setShopProducts] = useState<Product[]>([]);
+  const [shopPage, setShopPage] = useState(1);
+  const [shopPagination, setShopPagination] = useState<PaginationMeta>({
+    page: 1,
+    limit: 10,
+    total: 0,
+    total_pages: 1,
+    has_next: false,
+    has_prev: false,
+  });
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [shopInitialized, setShopInitialized] = useState(false);
   const [categories, setCategories] = useState<Category[]>([]);
   const [recentDispatches, setRecentDispatches] = useState<RecentDispatch[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<number | null>(null);
@@ -128,6 +141,15 @@ export default function Page() {
 
   // User Orders
   const [userOrders, setUserOrders] = useState<Order[]>([]);
+  const [ordersPage, setOrdersPage] = useState(1);
+  const [ordersPagination, setOrdersPagination] = useState<PaginationMeta>({
+    page: 1,
+    limit: 10,
+    total: 0,
+    total_pages: 1,
+    has_next: false,
+    has_prev: false,
+  });
   const [ordersLoading, setOrdersLoading] = useState(false);
 
   // Checkout State
@@ -215,15 +237,25 @@ export default function Page() {
       }
 
       const prodId = params.get('id');
-      if (prodId && products.length > 0) {
-        const found = products.find((p) => String(p.product_id) === String(prodId));
-        if (found) setSelectedProduct(found);
+      if (prodId) {
+        const found =
+          shopProducts.find((p) => String(p.product_id) === String(prodId)) ||
+          products.find((p) => String(p.product_id) === String(prodId));
+        if (found) {
+          setSelectedProduct(found);
+        } else {
+          apiRequest<Product>(`/api/products/products.php/${prodId}`)
+            .then((prod) => {
+              if (prod && prod.product_id) setSelectedProduct(prod);
+            })
+            .catch(() => {});
+        }
       }
     }
 
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [products]);
+  }, [products, shopProducts]);
 
   useEffect(() => {
     loadInitialData();
@@ -250,6 +282,16 @@ export default function Page() {
       const urlView = params.get('view') as View;
       if (urlView && ['home', 'shop', 'product', 'checkout', 'confirmation', 'account', 'about'].includes(urlView)) {
         setView(urlView);
+        if (urlView === 'product') {
+          const initialProdId = params.get('id');
+          if (initialProdId) {
+            apiRequest<Product>(`/api/products/products.php/${initialProdId}`)
+              .then((prod) => {
+                if (prod && prod.product_id) setSelectedProduct(prod);
+              })
+              .catch(() => {});
+          }
+        }
       }
 
       // Check for referral code in query params: ?ref=CODE
@@ -376,7 +418,7 @@ export default function Page() {
     setProductsError('');
 
     try {
-      const initData = await apiRequest<StorefrontInitData>('/api/storefront/init.php');
+      const initData = await apiRequest<StorefrontInitData>('/api/storefront/init.php?page=1&limit=10');
       if (initData) {
         if (initData.settings) {
           setSiteSettings(initData.settings);
@@ -401,6 +443,11 @@ export default function Page() {
         }
         if (Array.isArray(initData.products)) {
           setProducts(initData.products);
+          setShopProducts(initData.products);
+          setShopInitialized(true);
+        }
+        if (initData.products_pagination) {
+          setShopPagination(initData.products_pagination);
         }
         if (Array.isArray(initData.categories)) {
           setCategories(initData.categories);
@@ -415,8 +462,14 @@ export default function Page() {
     } catch {
       // Fallback if unified endpoint is unavailable
       Promise.allSettled([
-        apiRequest<Product[]>('/api/products/products.php')
-          .then((d) => { if (Array.isArray(d)) setProducts(d); })
+        apiRequest<{ products?: Product[]; pagination?: PaginationMeta } | Product[]>('/api/products/products.php?page=1&limit=10')
+          .then((d) => {
+            const list = Array.isArray(d) ? d : (d?.products ?? []);
+            setProducts(list);
+            setShopProducts(list);
+            setShopInitialized(true);
+            if (!Array.isArray(d) && d?.pagination) setShopPagination(d.pagination);
+          })
           .catch((err: any) => setProductsError(err.message || 'Unable to connect to product catalog.')),
         apiRequest<Category[]>('/api/categories/categories.php')
           .then((d) => { if (Array.isArray(d)) setCategories(d); })
@@ -431,16 +484,66 @@ export default function Page() {
     }
   }
 
+  // Debounce storefront search and reset to page 1
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setShopPage(1);
+      setDebouncedSearch(search.trim());
+    }, 300);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  async function loadShopProducts(targetPage = shopPage, targetSearch = debouncedSearch, targetCategory = selectedCategory) {
+    setProductsLoading(true);
+    setProductsError('');
+    try {
+      const qs = new URLSearchParams({
+        page: String(targetPage),
+        limit: '10',
+      });
+      if (targetSearch) qs.set('search', targetSearch);
+      if (targetCategory !== null) qs.set('category_id', String(targetCategory));
+
+      const data = await apiRequest<{ products?: Product[]; pagination?: PaginationMeta } | Product[]>(
+        `/api/products/products.php?${qs.toString()}`
+      );
+      const list = Array.isArray(data) ? data : (data?.products ?? []);
+      setShopProducts(Array.isArray(list) ? list : []);
+      if (!Array.isArray(data) && data?.pagination) {
+        setShopPagination(data.pagination);
+      }
+    } catch (err: any) {
+      setProductsError(err.message || 'Unable to connect to product catalog.');
+    } finally {
+      setProductsLoading(false);
+    }
+  }
+
+  // Fetch paginated shop products when browsing Shop view with page/search/category changes
+  useEffect(() => {
+    if (!shopInitialized || view !== 'shop') return;
+    loadShopProducts(shopPage, debouncedSearch, selectedCategory);
+  }, [view, shopPage, debouncedSearch, selectedCategory, shopInitialized]);
+
   // Fetch unified customer account data in a single network round-trip
-  async function loadUserDashboard(guestCartToMerge?: CartLine[]) {
+  async function loadUserDashboard(guestCartToMerge?: CartLine[], targetOrdersPage = ordersPage) {
     if (!isAuthenticated()) return;
     setOrdersLoading(true);
     setReferralLoading(true);
     try {
-      const data = await apiRequest<UserDashboardData>('/api/users/dashboard.php', 'GET', undefined, true);
+      const data = await apiRequest<UserDashboardData>(
+        `/api/users/dashboard.php?orders_page=${targetOrdersPage}&orders_limit=10`,
+        'GET',
+        undefined,
+        true
+      );
       if (data) {
         if (data.profile) setUser(data.profile);
         if (Array.isArray(data.orders)) setUserOrders(data.orders);
+        if (data.orders_pagination) {
+          setOrdersPagination(data.orders_pagination);
+          setOrdersPage(data.orders_pagination.page);
+        }
         if (data.referrals) setReferralData(data.referrals);
         if (Array.isArray(data.cart)) {
           setCart(data.cart);
@@ -454,7 +557,7 @@ export default function Page() {
     } catch {
       // Fallback to individual requests if unified endpoint is unavailable
       loadUserProfile();
-      loadUserOrders();
+      loadUserOrders(targetOrdersPage);
       loadReferralData();
       loadUserCart(guestCartToMerge);
     } finally {
@@ -473,11 +576,21 @@ export default function Page() {
     }
   }
 
-  async function loadUserOrders() {
+  async function loadUserOrders(targetPage = ordersPage) {
     setOrdersLoading(true);
     try {
-      const orders = await apiRequest<Order[]>('/api/users/orders.php', 'GET', undefined, true);
-      setUserOrders(Array.isArray(orders) ? orders : []);
+      const data = await apiRequest<{ orders?: Order[]; pagination?: PaginationMeta } | Order[]>(
+        `/api/users/orders.php?page=${targetPage}&limit=10`,
+        'GET',
+        undefined,
+        true
+      );
+      const list = Array.isArray(data) ? data : (data?.orders ?? []);
+      setUserOrders(Array.isArray(list) ? list : []);
+      if (!Array.isArray(data) && data?.pagination) {
+        setOrdersPagination(data.pagination);
+        setOrdersPage(data.pagination.page);
+      }
     } catch {
       setUserOrders([]);
     } finally {
@@ -910,11 +1023,7 @@ export default function Page() {
     }
   }
 
-  const filteredProducts = products.filter((p) => {
-    const matchesSearch = (p.product_name + ' ' + (p.description || '') + ' ' + (p.category_name || '')).toLowerCase().includes(search.toLowerCase());
-    const matchesCategory = selectedCategory === null || String(p.category_id) === String(selectedCategory);
-    return matchesSearch && matchesCategory;
-  });
+  const filteredProducts = shopProducts;
 
   return (
     <div className="min-h-screen bg-[#f5f5f1] text-[#14212b] selection:bg-[#e0ee56] flex flex-col justify-between">
@@ -945,11 +1054,13 @@ export default function Page() {
               onRetryProducts={loadInitialData}
               onBrowseCategory={(catId) => {
                 setSelectedCategory(catId);
+                setShopPage(1);
                 navigateTo('shop');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               onBrowseAll={() => {
                 setSelectedCategory(null);
+                setShopPage(1);
                 navigateTo('shop');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
@@ -972,11 +1083,19 @@ export default function Page() {
               categories={categories}
               productsLoading={productsLoading}
               productsError={productsError}
-              onRetryProducts={loadInitialData}
+              onRetryProducts={() => loadShopProducts(shopPage, debouncedSearch, selectedCategory)}
               selectedCategory={selectedCategory}
-              onSelectCategory={setSelectedCategory}
+              onSelectCategory={(catId) => {
+                setSelectedCategory(catId);
+                setShopPage(1);
+              }}
               search={search}
               onSearchChange={setSearch}
+              pagination={shopPagination}
+              onPageChange={(p) => {
+                setShopPage(p);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
               onProduct={openProduct}
               onAddToCart={addToCart}
             />
@@ -1064,7 +1183,12 @@ export default function Page() {
               error={authError}
               orders={userOrders}
               ordersLoading={ordersLoading}
-              onRefreshOrders={loadUserOrders}
+              ordersPagination={ordersPagination}
+              onOrdersPageChange={(p) => {
+                setOrdersPage(p);
+                loadUserOrders(p);
+              }}
+              onRefreshOrders={() => loadUserOrders(ordersPage)}
               referralData={referralData}
               referralLoading={referralLoading}
               onRefreshReferrals={loadReferralData}
@@ -1737,6 +1861,8 @@ function ShopView({
   onSelectCategory,
   search,
   onSearchChange,
+  pagination,
+  onPageChange,
   onProduct,
   onAddToCart,
 }: {
@@ -1750,6 +1876,8 @@ function ShopView({
   onSelectCategory: (catId: number | null) => void;
   search: string;
   onSearchChange: (s: string) => void;
+  pagination: PaginationMeta;
+  onPageChange: (page: number) => void;
   onProduct: (p: Product) => void;
   onAddToCart: (p: Product) => void;
 }) {
@@ -1762,7 +1890,7 @@ function ShopView({
           <h1 className="mt-1 text-3xl sm:text-5xl font-black uppercase tracking-tight">Product Catalog ({settings.currency_symbol || '₦'})</h1>
         </div>
         <p className="text-xs text-[#14212b]/60 font-bold">
-          Showing {products.length} products
+          Showing {products.length} of {pagination.total || products.length} products
         </p>
       </div>
 
@@ -1808,7 +1936,7 @@ function ShopView({
               : categories.find((c) => String(c.category_id) === String(selectedCategory))?.category_name || 'Selected Category'}
           </span>
           <span className="bg-[#14212b] text-[#e0ee56] px-2 py-0.5 text-[10px] font-black">
-            {products.length} {products.length === 1 ? 'item' : 'items'}
+            {pagination.total || products.length} {(pagination.total || products.length) === 1 ? 'item' : 'items'}
           </span>
         </div>
       </div>
@@ -1844,6 +1972,15 @@ function ShopView({
           ))
         )}
       </div>
+
+      {!productsError && (
+        <PaginationControls
+          pagination={pagination}
+          onPageChange={onPageChange}
+          loading={productsLoading}
+          label="products"
+        />
+      )}
     </section>
   );
 }
@@ -2703,6 +2840,8 @@ function AccountView({
   error,
   orders,
   ordersLoading,
+  ordersPagination,
+  onOrdersPageChange,
   onRefreshOrders,
   referralData,
   referralLoading,
@@ -2721,6 +2860,8 @@ function AccountView({
   error: string;
   orders: Order[];
   ordersLoading: boolean;
+  ordersPagination: PaginationMeta;
+  onOrdersPageChange: (page: number) => void;
   onRefreshOrders: () => void;
   referralData: ReferralData | null;
   referralLoading: boolean;
@@ -3277,6 +3418,12 @@ function AccountView({
                 </tbody>
               </table>
             </div>
+            <PaginationControls
+              pagination={ordersPagination}
+              onPageChange={onOrdersPageChange}
+              loading={ordersLoading}
+              label="orders"
+            />
           </div>
         </div>
       </section>
