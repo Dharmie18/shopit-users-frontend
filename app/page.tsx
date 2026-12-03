@@ -98,7 +98,7 @@ export default function Page() {
   const [shopPage, setShopPage] = useState(1);
   const [shopPagination, setShopPagination] = useState<PaginationMeta>({
     page: 1,
-    limit: 10,
+    limit: 12,
     total: 0,
     total_pages: 1,
     has_next: false,
@@ -144,7 +144,7 @@ export default function Page() {
   const [ordersPage, setOrdersPage] = useState(1);
   const [ordersPagination, setOrdersPagination] = useState<PaginationMeta>({
     page: 1,
-    limit: 10,
+    limit: 7,
     total: 0,
     total_pages: 1,
     has_next: false,
@@ -277,8 +277,12 @@ export default function Page() {
       }
       setCartLoaded(true);
 
-      // Check initial view from URL
+      // Check initial view & category filter from URL
       const params = new URLSearchParams(window.location.search);
+      const urlCat = params.get('category') || params.get('category_id');
+      if (urlCat && !Number.isNaN(Number(urlCat))) {
+        setSelectedCategory(parseInt(urlCat, 10));
+      }
       const urlView = params.get('view') as View;
       if (urlView && ['home', 'shop', 'product', 'checkout', 'confirmation', 'account', 'about'].includes(urlView)) {
         setView(urlView);
@@ -418,7 +422,7 @@ export default function Page() {
     setProductsError('');
 
     try {
-      const initData = await apiRequest<StorefrontInitData>('/api/storefront/init.php?page=1&limit=10');
+      const initData = await apiRequest<StorefrontInitData>('/api/storefront/init.php?page=1&limit=12');
       if (initData) {
         if (initData.settings) {
           setSiteSettings(initData.settings);
@@ -462,7 +466,7 @@ export default function Page() {
     } catch {
       // Fallback if unified endpoint is unavailable
       Promise.allSettled([
-        apiRequest<{ products?: Product[]; pagination?: PaginationMeta } | Product[]>('/api/products/products.php?page=1&limit=10')
+        apiRequest<{ products?: Product[]; pagination?: PaginationMeta } | Product[]>('/api/products/products.php?page=1&limit=12')
           .then((d) => {
             const list = Array.isArray(d) ? d : (d?.products ?? []);
             setProducts(list);
@@ -499,7 +503,7 @@ export default function Page() {
     try {
       const qs = new URLSearchParams({
         page: String(targetPage),
-        limit: '10',
+        limit: '12',
       });
       if (targetSearch) qs.set('search', targetSearch);
       if (targetCategory !== null) qs.set('category_id', String(targetCategory));
@@ -532,7 +536,7 @@ export default function Page() {
     setReferralLoading(true);
     try {
       const data = await apiRequest<UserDashboardData>(
-        `/api/users/dashboard.php?orders_page=${targetOrdersPage}&orders_limit=10`,
+        `/api/users/dashboard.php?orders_page=${targetOrdersPage}&orders_limit=7`,
         'GET',
         undefined,
         true
@@ -580,7 +584,7 @@ export default function Page() {
     setOrdersLoading(true);
     try {
       const data = await apiRequest<{ orders?: Order[]; pagination?: PaginationMeta } | Order[]>(
-        `/api/users/orders.php?page=${targetPage}&limit=10`,
+        `/api/users/orders.php?page=${targetPage}&limit=7`,
         'GET',
         undefined,
         true
@@ -1038,7 +1042,10 @@ export default function Page() {
           onOpenCart={() => setCartOpen(true)}
           user={user}
           selectedCategory={selectedCategory}
-          setSelectedCategory={setSelectedCategory}
+          setSelectedCategory={(catId) => {
+            setSelectedCategory(catId);
+            setShopPage(1);
+          }}
         />
 
         {/* Main Views Container */}
@@ -1890,19 +1897,19 @@ function ShopView({
           <h1 className="mt-1 text-3xl sm:text-5xl font-black uppercase tracking-tight">Product Catalog ({settings.currency_symbol || '₦'})</h1>
         </div>
         <p className="text-xs text-[#14212b]/60 font-bold">
-          Showing {products.length} of {pagination.total || products.length} products
+          Showing {products.length} of {pagination.total} products
         </p>
       </div>
 
-      {/* Category Dropdown Filter Bar */}
-      <div className="mt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#e8e8e1] border border-[#14212b]/15 p-3.5 sm:p-4">
+      {/* Category & Search Filter Bar */}
+      <div className="mt-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-[#e8e8e1] border border-[#14212b]/15 p-3.5 sm:p-4">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2 text-xs font-black uppercase tracking-[0.14em] text-[#14212b]/80">
             <SlidersHorizontal className="size-4 text-[#9a4e2c]" />
-            <span>Category:</span>
+            <span>Filter:</span>
           </div>
 
-          <div className="relative min-w-[240px] sm:w-80">
+          <div className="relative min-w-[220px] sm:w-72">
             <select
               value={selectedCategory === null ? '' : String(selectedCategory)}
               onChange={(e) => onSelectCategory(e.target.value ? parseInt(e.target.value, 10) : null)}
@@ -1918,12 +1925,36 @@ function ShopView({
             <ChevronDown className="pointer-events-none absolute right-3 top-3 size-4 text-[#14212b]/60" />
           </div>
 
-          {selectedCategory !== null && (
+          <div className="relative w-full sm:w-64">
+            <Search className="absolute left-3 top-2.5 size-4 text-[#14212b]/50" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder="Search products..."
+              className="w-full border border-[#14212b]/25 bg-[#f5f5f1] py-2.5 pl-9 pr-8 text-xs font-medium outline-none focus:border-[#9a4e2c] shadow-xs"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => onSearchChange('')}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-2.5 text-[#14212b]/50 hover:text-[#14212b] cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
+            )}
+          </div>
+
+          {(selectedCategory !== null || search !== '') && (
             <button
-              onClick={() => onSelectCategory(null)}
+              onClick={() => {
+                onSelectCategory(null);
+                onSearchChange('');
+              }}
               className="inline-flex items-center gap-1.5 bg-[#14212b] text-[#e0ee56] px-3.5 py-2.5 text-xs font-black uppercase tracking-wider hover:bg-[#14212b]/85 cursor-pointer shadow-xs transition-colors"
             >
-              <X className="size-3.5" /> All Categories
+              <X className="size-3.5" /> Reset Filters
             </button>
           )}
         </div>
@@ -1936,7 +1967,7 @@ function ShopView({
               : categories.find((c) => String(c.category_id) === String(selectedCategory))?.category_name || 'Selected Category'}
           </span>
           <span className="bg-[#14212b] text-[#e0ee56] px-2 py-0.5 text-[10px] font-black">
-            {pagination.total || products.length} {(pagination.total || products.length) === 1 ? 'item' : 'items'}
+            {pagination.total} {pagination.total === 1 ? 'item' : 'items'}
           </span>
         </div>
       </div>
@@ -1945,7 +1976,7 @@ function ShopView({
       <div className="mt-8 grid gap-4 sm:gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
         {productsLoading ? (
           <>
-            {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+            {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => (
               <ProductCardSkeleton key={i} />
             ))}
           </>
