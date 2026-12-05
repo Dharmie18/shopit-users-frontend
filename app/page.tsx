@@ -971,7 +971,7 @@ export default function Page() {
         })),
       };
 
-      // Option A Step 1: Reserve inventory & create order in 'Awaiting Payment'
+      // Reserve inventory & create order in 'Awaiting Payment'
       const result = await apiRequest('/api/checkout/checkout.php', 'POST', payload, true);
       const finalOrderId = result.order_id;
       const finalOrderTotal = result.total_amount ?? grandTotal;
@@ -1005,7 +1005,7 @@ export default function Page() {
       let approvedStatus: Order['order_status'] = (result.order_status as Order['order_status']) || 'Awaiting Payment';
       let paymentStatus = result.payment_status || 'Pending';
 
-      // For instant methods (Card, PayPal, Crypto, Corporate Invoice), verify & debit in Step 2 before approving order
+      // For instant methods (Card, PayPal, Crypto, Corporate Invoice), verify & debit before approving order
       if (!isBankTransfer) {
         const verifyRes = await apiRequest('/api/checkout/verify-payment.php', 'POST', {
           order_id: finalOrderId,
