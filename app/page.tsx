@@ -129,6 +129,7 @@ export default function Page() {
   const [authForm, setAuthForm] = useState({ first_name: '', last_name: '', email: '', password: '', referral_code: '' });
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [sessionNotice, setSessionNotice] = useState('');
 
 
   // Referral & Coupon State
@@ -172,12 +173,22 @@ export default function Page() {
   const [virtualAccountLoading, setVirtualAccountLoading] = useState(false);
   const [virtualAccountError, setVirtualAccountError] = useState('');
   const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [verifyPaymentLoadingId, setVerifyPaymentLoadingId] = useState<number | string | null>(null);
   const [transferSuccessData, setTransferSuccessData] = useState<{
     order_id: string | number;
     total_amount: number | string;
     reference?: string;
     bank_name?: string;
     account_number?: string;
+    receiptPayload?: {
+      items: { name: string; quantity: number; price: number | string }[];
+      subtotal: number;
+      discount: number;
+      tax: number;
+      total: number | string;
+      shippingAddress: string;
+      paymentMethod: string;
+    };
   } | null>(null);
 
   // Newsletter State
@@ -260,7 +271,7 @@ export default function Page() {
   useEffect(() => {
     loadInitialData();
 
-    // 1. Initialize local cart from localStorage
+    // Initialize local cart from localStorage
     let savedLocalCart: CartLine[] = [];
     if (typeof window !== 'undefined') {
       try {
@@ -364,6 +375,35 @@ export default function Page() {
       setUser(getAuthUser());
       loadUserDashboard();
     }
+  }, []);
+
+  // Listen for single-device session replacement or token expiry
+  useEffect(() => {
+    function handleUnauthorized(evt: Event) {
+      const detail = (evt as CustomEvent<{ message?: string; code?: string }>)?.detail;
+      clearAuth();
+      setUser(null);
+      setUserOrders([]);
+      setReferralData(null);
+      setAppliedCoupon(null);
+      setCart([]);
+      try {
+        localStorage.removeItem('shopit_cart');
+      } catch {
+        // ignore
+      }
+      setAccountMode('login');
+      const notice =
+        detail?.code === 'SESSION_REPLACED'
+          ? 'You were signed out because your account was logged in on another device.'
+          : detail?.message || 'Your session expired. Please sign in again.';
+      setSessionNotice(notice);
+      notify(notice);
+      navigateTo('account');
+    }
+
+    window.addEventListener('shopit_user_unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('shopit_user_unauthorized', handleUnauthorized);
   }, []);
 
   // Reload user profile, orders, and rewards on entering account view
@@ -801,6 +841,7 @@ export default function Page() {
           email: res.email,
         });
         setAuthForm({ first_name: '', last_name: '', email: '', password: '', referral_code: '' });
+        setSessionNotice('');
         notify('Logged in successfully.');
         loadUserDashboard(guestItems);
 
@@ -824,11 +865,13 @@ export default function Page() {
   }
 
   function handleLogout() {
+    apiRequest('/api/users/logout.php', 'POST', undefined, true).catch(() => {});
     clearAuth();
     setUser(null);
     setUserOrders([]);
     setReferralData(null);
     setAppliedCoupon(null);
+    setSessionNotice('');
     setCart([]);
     try {
       localStorage.removeItem('shopit_cart');
@@ -910,48 +953,44 @@ export default function Page() {
         quantity: line.quantity,
         price: line.product.price,
       }));
+      const idempotencyKey =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
+      const isBankTransfer = checkoutForm.payment_method === 'Bank Transfer';
       const payload = {
         shipping_address: checkoutForm.shipping_address,
         payment_method: checkoutForm.payment_method,
         coupon_code: appliedCoupon && isCouponEligible ? appliedCoupon.code : null,
+        payment_reference: isBankTransfer ? virtualAccount?.reference || undefined : undefined,
+        idempotency_key: idempotencyKey,
         items: cart.map((line) => ({
           product_id: line.product_id,
           quantity: line.quantity,
         })),
       };
 
+      // Option A Step 1: Reserve inventory & create order in 'Awaiting Payment'
       const result = await apiRequest('/api/checkout/checkout.php', 'POST', payload, true);
       const finalOrderId = result.order_id;
-      const finalOrderTotal = result.total_amount || grandTotal;
+      const finalOrderTotal = result.total_amount ?? grandTotal;
 
       setLastOrderResult({
         order_id: finalOrderId,
         total_amount: finalOrderTotal,
       });
 
-      // Optional frontend Nodemailer order confirmation trigger
-      if (user?.email) {
-        fetch('/api/send-email', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            type: 'order_receipt',
-            to: user.email,
-            name: user.first_name || 'Customer',
-            orderId: finalOrderId,
-            items: currentCartItems,
-            subtotal,
-            discount: discountAmount,
-            tax,
-            total: finalOrderTotal,
-            shippingAddress: checkoutForm.shipping_address,
-            paymentMethod: checkoutForm.payment_method,
-          }),
-        }).catch(() => {});
-      }
+      const receiptSnapshot = {
+        items: currentCartItems,
+        subtotal,
+        discount: discountAmount,
+        tax,
+        total: finalOrderTotal,
+        shippingAddress: checkoutForm.shipping_address,
+        paymentMethod: checkoutForm.payment_method,
+      };
 
-      const isBankTransfer = checkoutForm.payment_method === 'Bank Transfer';
       const capturedTransferData = isBankTransfer
         ? {
             order_id: finalOrderId,
@@ -959,8 +998,43 @@ export default function Page() {
             reference: virtualAccount?.reference,
             bank_name: virtualAccount?.bank_name,
             account_number: virtualAccount?.account_number,
+            receiptPayload: receiptSnapshot,
           }
         : null;
+
+      let approvedStatus: Order['order_status'] = (result.order_status as Order['order_status']) || 'Awaiting Payment';
+      let paymentStatus = result.payment_status || 'Pending';
+
+      // For instant methods (Card, PayPal, Crypto, Corporate Invoice), verify & debit in Step 2 before approving order
+      if (!isBankTransfer) {
+        const verifyRes = await apiRequest('/api/checkout/verify-payment.php', 'POST', {
+          order_id: finalOrderId,
+        }, true);
+        approvedStatus = (verifyRes.order_status as Order['order_status']) || 'Pending';
+        paymentStatus = verifyRes.payment_status || 'Completed';
+
+        // Optional frontend Nodemailer order confirmation trigger ONLY after payment verification
+        if (user?.email) {
+          fetch('/api/send-email', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              type: 'order_receipt',
+              to: user.email,
+              name: user.first_name || 'Customer',
+              orderId: finalOrderId,
+              ...receiptSnapshot,
+            }),
+          }).catch(() => {});
+        }
+      }
+
+      const orderedLines = cart.map((line) => ({
+        product_id: line.product_id,
+        product_name: line.product.product_name,
+        quantity: line.quantity,
+        unit_price: Number(line.product.price),
+      }));
 
       setCart([]);
       try {
@@ -976,15 +1050,13 @@ export default function Page() {
         order_id: finalOrderId,
         user_id: Number(user?.user_id || 0),
         total_amount: finalOrderTotal,
-        order_status: 'Pending',
+        order_status: approvedStatus,
+        payment_method: checkoutForm.payment_method,
+        payment_status: paymentStatus,
+        payment_reference: isBankTransfer ? virtualAccount?.reference || null : null,
         order_date: new Date().toISOString().slice(0, 19).replace('T', ' '),
         shipping_address: checkoutForm.shipping_address,
-        items: cart.map((line) => ({
-          product_id: line.product_id,
-          product_name: line.product.product_name,
-          quantity: line.quantity,
-          unit_price: Number(line.product.price),
-        })),
+        items: orderedLines,
       };
       setUserOrders((prev) => [newPlacedOrder, ...prev.filter((o) => Number(o.order_id) !== Number(finalOrderId))]);
 
@@ -994,15 +1066,77 @@ export default function Page() {
       if (isBankTransfer && capturedTransferData) {
         setTransferSuccessData(capturedTransferData);
         setTransferModalOpen(true);
-        navigateTo('confirmation');
+        notify('Order reserved! Click verify once your bank transfer completes.');
       } else {
         navigateTo('confirmation');
-        notify('Order placed successfully!');
+        notify('Payment verified and order confirmed!');
       }
     } catch (err: any) {
       setCheckoutError(err.message || 'Checkout failed.');
     } finally {
       setCheckoutLoading(false);
+    }
+  }
+
+  async function handleVerifyOrderPayment(
+    orderId: string | number,
+    paymentReference?: string | null,
+    receiptPayload?: {
+      items: { name: string; quantity: number; price: number | string }[];
+      subtotal: number;
+      discount: number;
+      tax: number;
+      total: number | string;
+      shippingAddress: string;
+      paymentMethod: string;
+    },
+    fromModal = false
+  ) {
+    setVerifyPaymentLoadingId(orderId);
+    try {
+      const verifyRes = await apiRequest('/api/checkout/verify-payment.php', 'POST', {
+        order_id: Number(orderId),
+        payment_reference: paymentReference || undefined,
+      }, true);
+
+      const confirmedStatus: Order['order_status'] = (verifyRes.order_status as Order['order_status']) || 'Pending';
+      setUserOrders((prev) =>
+        prev.map((o) =>
+          Number(o.order_id) === Number(orderId)
+            ? { ...o, order_status: confirmedStatus, payment_status: verifyRes.payment_status || 'Completed' }
+            : o
+        )
+      );
+
+      if (user?.email && receiptPayload) {
+        fetch('/api/send-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'order_receipt',
+            to: user.email,
+            name: user.first_name || 'Customer',
+            orderId,
+            ...receiptPayload,
+          }),
+        }).catch(() => {});
+      }
+
+      loadUserOrders();
+      notify(`Payment verified! Order #${orderId} is now approved for fulfillment.`);
+
+      if (fromModal) {
+        setTransferModalOpen(false);
+        setLastOrderResult({
+          order_id: orderId,
+          total_amount: verifyRes.total_amount ?? transferSuccessData?.total_amount ?? 0,
+        });
+        navigateTo('confirmation');
+      }
+    } catch (err: any) {
+      notify(err.message || 'Could not verify payment yet.');
+    } finally {
+      setVerifyPaymentLoadingId(null);
     }
   }
 
@@ -1180,6 +1314,7 @@ export default function Page() {
               setMode={(m) => {
                 setAccountMode(m);
                 setAuthError('');
+                setSessionNotice('');
                 setAuthForm({ first_name: '', last_name: '', email: '', password: '', referral_code: '' });
               }}
               form={authForm}
@@ -1188,6 +1323,7 @@ export default function Page() {
               onLogout={handleLogout}
               loading={authLoading}
               error={authError}
+              sessionNotice={sessionNotice}
               orders={userOrders}
               ordersLoading={ordersLoading}
               ordersPagination={ordersPagination}
@@ -1196,6 +1332,8 @@ export default function Page() {
                 loadUserOrders(p);
               }}
               onRefreshOrders={() => loadUserOrders(ordersPage)}
+              onVerifyOrderPayment={(orderId, ref) => handleVerifyOrderPayment(orderId, ref)}
+              verifyPaymentLoadingId={verifyPaymentLoadingId}
               referralData={referralData}
               referralLoading={referralLoading}
               onRefreshReferrals={loadReferralData}
@@ -1381,10 +1519,19 @@ export default function Page() {
           : <ArrowUp className="size-5 text-[#e0ee56] group-hover:-translate-y-0.5 transition-transform" />}
       </button>
 
-      {/* Dynamic Bank Transfer Success Modal */}
+      {/* Dynamic Bank Transfer Payment Verification Modal */}
       {transferModalOpen && transferSuccessData && (
         <TransferSuccessModal
           data={transferSuccessData}
+          verifying={verifyPaymentLoadingId !== null && Number(verifyPaymentLoadingId) === Number(transferSuccessData.order_id)}
+          onVerifyPayment={() =>
+            handleVerifyOrderPayment(
+              transferSuccessData.order_id,
+              transferSuccessData.reference,
+              transferSuccessData.receiptPayload,
+              true
+            )
+          }
           onClose={() => setTransferModalOpen(false)}
           onViewOrders={() => {
             setTransferModalOpen(false);
@@ -2720,6 +2867,8 @@ function CheckoutView({
 
 function TransferSuccessModal({
   data,
+  verifying,
+  onVerifyPayment,
   onClose,
   onViewOrders,
   onContinueShopping,
@@ -2731,6 +2880,8 @@ function TransferSuccessModal({
     bank_name?: string;
     account_number?: string;
   };
+  verifying: boolean;
+  onVerifyPayment: () => void;
   onClose: () => void;
   onViewOrders: () => void;
   onContinueShopping: () => void;
@@ -2747,13 +2898,13 @@ function TransferSuccessModal({
         </button>
 
         <div className="text-center">
-          <div className="size-16 bg-emerald-600 text-white grid place-items-center mx-auto rounded-full mb-4 shadow-lg ring-4 ring-emerald-100">
-            <Check className="size-8 stroke-[3]" />
+          <div className="size-16 bg-amber-500 text-white grid place-items-center mx-auto rounded-full mb-4 shadow-lg ring-4 ring-amber-100">
+            <ShieldCheck className="size-8 stroke-[2.5]" />
           </div>
-          <p className="text-[10px] font-black uppercase tracking-[0.2em] text-emerald-700">Payment Notification Logged</p>
-          <h2 className="mt-1 text-2xl sm:text-3xl font-black uppercase tracking-tight">Transfer Confirmed!</h2>
+          <p className="text-[10px] font-black uppercase tracking-[0.2em] text-[#9a4e2c]">Step 2 of 2: Payment Verification</p>
+          <h2 className="mt-1 text-2xl sm:text-3xl font-black uppercase tracking-tight">Verify Bank Transfer</h2>
           <p className="mt-2 text-xs text-[#14212b]/75 leading-relaxed">
-            Thank you! Your bank transfer notification has been submitted to our automated settlement engine for order verification.
+            Your order <strong className="font-mono">#{data.order_id}</strong> has been reserved in <strong>Awaiting Payment</strong> status. Confirm verification below to settle payment and approve dispatch.
           </p>
         </div>
 
@@ -2778,7 +2929,7 @@ function TransferSuccessModal({
           )}
 
           <div className="flex justify-between items-center pt-1">
-            <span className="text-[10px] font-black uppercase tracking-wider text-[#14212b]/60">Amount Transferred</span>
+            <span className="text-[10px] font-black uppercase tracking-wider text-[#14212b]/60">Amount to Verify</span>
             <span className="font-mono font-black text-base text-[#14212b]">{money(data.total_amount)}</span>
           </div>
         </div>
@@ -2786,23 +2937,46 @@ function TransferSuccessModal({
         <div className="p-3 bg-emerald-50 border border-emerald-300 text-emerald-950 text-xs mb-6 flex items-start gap-2.5">
           <ShieldCheck className="size-4 text-emerald-700 shrink-0 mt-0.5" />
           <p className="text-[11px] leading-relaxed">
-            Automated reconciliation completes in under 2 minutes. Once verified, your official receipt and order tracking will be updated in your account.
+            Orders stay <strong>Awaiting Payment</strong> until payment settlement passes verification. Your official receipt is sent immediately upon verification.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="space-y-3">
           <button
-            onClick={onViewOrders}
-            className="w-full bg-[#14212b] text-[#e0ee56] py-3.5 px-4 text-xs font-black uppercase tracking-wider hover:bg-[#1f3342] transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+            type="button"
+            onClick={onVerifyPayment}
+            disabled={verifying}
+            className="w-full bg-emerald-700 text-white py-3.5 px-4 text-xs font-black uppercase tracking-wider hover:bg-emerald-800 disabled:opacity-50 transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-lg"
           >
-            <Package className="size-4" /> Track in Account
+            {verifying ? (
+              <>
+                <Loader2 className="size-4 animate-spin" /> Verifying Settlement...
+              </>
+            ) : (
+              <>
+                <Check className="size-4" /> Verify &amp; Confirm Transfer Now
+              </>
+            )}
           </button>
-          <button
-            onClick={onContinueShopping}
-            className="w-full border border-[#14212b]/25 bg-white py-3.5 px-4 text-xs font-black uppercase tracking-wider hover:bg-[#e8e8e1] transition-colors cursor-pointer"
-          >
-            Continue Shopping
-          </button>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={onViewOrders}
+              disabled={verifying}
+              className="w-full bg-[#14212b] text-[#e0ee56] py-3 px-4 text-xs font-black uppercase tracking-wider hover:bg-[#1f3342] transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+            >
+              <Package className="size-4" /> Verify Later in Account
+            </button>
+            <button
+              type="button"
+              onClick={onContinueShopping}
+              disabled={verifying}
+              className="w-full border border-[#14212b]/25 bg-white py-3 px-4 text-xs font-black uppercase tracking-wider hover:bg-[#e8e8e1] transition-colors cursor-pointer"
+            >
+              Continue Shopping
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -2869,11 +3043,14 @@ function AccountView({
   onLogout,
   loading,
   error,
+  sessionNotice,
   orders,
   ordersLoading,
   ordersPagination,
   onOrdersPageChange,
   onRefreshOrders,
+  onVerifyOrderPayment,
+  verifyPaymentLoadingId,
   referralData,
   referralLoading,
   onRefreshReferrals,
@@ -2889,11 +3066,14 @@ function AccountView({
   onLogout: () => void;
   loading: boolean;
   error: string;
+  sessionNotice: string;
   orders: Order[];
   ordersLoading: boolean;
   ordersPagination: PaginationMeta;
   onOrdersPageChange: (page: number) => void;
   onRefreshOrders: () => void;
+  onVerifyOrderPayment: (orderId: number | string, paymentReference?: string | null) => void;
+  verifyPaymentLoadingId: number | string | null;
   referralData: ReferralData | null;
   referralLoading: boolean;
   onRefreshReferrals: () => void;
@@ -3379,7 +3559,9 @@ function AccountView({
                       const isExpanded = Number(expandedOrderId) === Number(o.order_id);
                       const statusText = o.order_status || 'Processing';
                       let badgeStyle = 'bg-[#dbeafe] text-[#1e40af]';
-                      if (statusText === 'Delivered') {
+                      if (statusText === 'Awaiting Payment') {
+                        badgeStyle = 'bg-[#fed7aa] text-[#9a3412]';
+                      } else if (statusText === 'Delivered') {
                         badgeStyle = 'bg-[#d1fae5] text-[#065f46]';
                       } else if (statusText === 'Shipped') {
                         badgeStyle = 'bg-[#e0e7ff] text-[#3730a3]';
@@ -3388,6 +3570,8 @@ function AccountView({
                       } else if (statusText === 'Pending') {
                         badgeStyle = 'bg-[#fef3c7] text-[#92400e]';
                       }
+                      const isVerifyingThis =
+                        verifyPaymentLoadingId !== null && Number(verifyPaymentLoadingId) === Number(o.order_id);
 
                       return (
                         <React.Fragment key={o.order_id}>
@@ -3401,9 +3585,24 @@ function AccountView({
                             </td>
                             <td className="p-3 font-black">{money(o.total_amount)}</td>
                             <td className="p-3">
-                              <span className={`inline-block px-2 py-0.5 text-[9px] font-black uppercase rounded-xs ${badgeStyle}`}>
-                                {statusText}
-                              </span>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className={`inline-block px-2 py-0.5 text-[9px] font-black uppercase rounded-xs ${badgeStyle}`}>
+                                  {statusText}
+                                </span>
+                                {statusText === 'Awaiting Payment' && (
+                                  <button
+                                    type="button"
+                                    disabled={isVerifyingThis}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onVerifyOrderPayment(o.order_id, o.payment_reference);
+                                    }}
+                                    className="inline-flex items-center gap-1 bg-emerald-700 text-white px-2 py-0.5 text-[9px] font-black uppercase tracking-wider hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {isVerifyingThis ? 'Verifying...' : 'Verify Payment'}
+                                  </button>
+                                )}
+                              </div>
                             </td>
                             <td className="p-3 text-right text-[#9a4e2c] font-bold text-[11px]">
                               {isExpanded ? 'Hide ▲' : 'View ▼'}
@@ -3485,6 +3684,13 @@ function AccountView({
             >
               Create Account
             </button>
+          </div>
+        )}
+
+        {sessionNotice && mode === 'login' && forgotMode === 'none' && (
+          <div className="mb-6 flex items-start gap-2 bg-amber-50 border border-amber-400/50 p-3 text-xs text-amber-900">
+            <AlertCircle className="size-4 shrink-0 mt-0.5 text-amber-700" />
+            <p>{sessionNotice}</p>
           </div>
         )}
 

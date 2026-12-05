@@ -44,8 +44,11 @@ export type Order = {
   total_amount: number | string;
   discount_amount?: number | string;
   coupon_id?: number | null;
-  order_status: 'Pending' | 'Shipped' | 'Delivered' | 'Cancelled';
+  order_status: 'Awaiting Payment' | 'Pending' | 'Shipped' | 'Delivered' | 'Cancelled';
   shipping_address: string;
+  payment_method?: string;
+  payment_status?: string;
+  payment_reference?: string | null;
   items?: OrderItem[];
 };
 
